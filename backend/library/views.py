@@ -1,4 +1,5 @@
 import hashlib
+import traceback
 from PIL import Image
 from django.core.files.storage import default_storage
 from rest_framework.decorators import api_view, parser_classes
@@ -7,6 +8,7 @@ from rest_framework.response import Response
 from rest_framework import status
 from analysis.bubble_service import process_chapter_bubbles
 from analysis.ocr_service import process_chapter_ocr
+from analysis.tts_service import DEFAULT_VOICE, VOICES, serialize_chapter_pages
 
 from accounts.models import User
 from .models import Comic, Chapter, Page, ReadingHistory
@@ -324,6 +326,23 @@ def delete_comic(request, comic_id):
     return Response({"message": "Đã xóa bộ truyện thành công!"})
 
 
+@api_view(['DELETE'])
+def delete_chapter(request, chapter_id):
+    """CHỈ ADMIN: xóa 1 chương cùng ảnh các trang"""
+    if request.headers.get('X-User-Role', 'user') != 'admin':
+        return Response({"error": "Chỉ Admin mới có quyền xóa chương!"}, status=status.HTTP_403_FORBIDDEN)
+    try:
+        chapter = Chapter.objects.get(id=chapter_id)
+    except Chapter.DoesNotExist:
+        return Response({"error": "Không tìm thấy chương."}, status=404)
+
+    for page in chapter.pages.all():
+        if page.image_path and default_storage.exists(page.image_path):
+            default_storage.delete(page.image_path)
+    chapter.delete()
+    return Response({"message": "Đã xóa chương!"})
+
+
 @api_view(['POST'])
 @parser_classes([MultiPartParser, FormParser])
 def quick_read_personal_comic(request):
@@ -371,32 +390,19 @@ def chapter_detail(request, chapter_id):
                 defaults={"chapter": chapter}
             )
 
-    pages_data = []
-    for page in chapter.pages.all().order_by('page_no'):
-        bubbles_data = []
-        for b in page.bubbles.all().order_by('reading_order'):
-            ocr = getattr(b, 'ocr_result', None)
-            bubbles_data.append({
-                "id": b.id,
-                "x": b.x, "y": b.y, "w": b.w, "h": b.h,
-                "reading_order": b.reading_order,
-                "text": ocr.text_corrected or ocr.text_raw if ocr else "",
-            })
-
-        pages_data.append({
-            "id": page.id,
-            "page_no": page.page_no,
-            "image_url": f"http://127.0.0.1:8000/media/{page.image_path}",
-            "width": page.width,
-            "height": page.height,
-            "bubbles": bubbles_data
-        })
+    voice = request.query_params.get('voice')
+    if voice not in VOICES:
+        voice = DEFAULT_VOICE
 
     return Response({
+        "chapter_id": chapter.id,
         "comic_id": chapter.comic.id,
         "comic_title": chapter.comic.title,
         "chapter_no": chapter.chapter_no,
-        "pages": pages_data
+        "reading_direction": chapter.comic.reading_direction,
+        "voice": voice,
+        "voices": [{"id": k, "label": v} for k, v in VOICES.items()],
+        "pages": serialize_chapter_pages(chapter, voice),
     })
 
 
@@ -442,29 +448,22 @@ def detect_chapter_bubbles_api(request, chapter_id):
     except Chapter.DoesNotExist:
         return Response({"error": "Không tìm thấy chương."}, status=status.HTTP_404_NOT_FOUND)
 
-    total_bubbles = process_chapter_bubbles(chapter)
-
-    preview_pages = []
-    for page in chapter.pages.all().order_by('page_no'):
-        bubbles = list(
-            page.bubbles.all()
-            .order_by('reading_order')
-            .values('id', 'reading_order', 'x', 'y', 'w', 'h', 'confidence')
+    try:
+        total_bubbles = process_chapter_bubbles(chapter)
+    except Exception as e:
+        traceback.print_exc()
+        chapter.status = 'failed'
+        chapter.save(update_fields=['status'])
+        return Response(
+            {"error": f"Lỗi nhận diện bóng thoại ({type(e).__name__}): {e}"},
+            status=status.HTTP_500_INTERNAL_SERVER_ERROR,
         )
-        preview_pages.append({
-            "id": page.id,
-            "page_no": page.page_no,
-            "image_url": f"http://127.0.0.1:8000/media/{page.image_path}",
-            "width": page.width,
-            "height": page.height,
-            "bubbles": bubbles,
-        })
 
     return Response({
         "message": "Đã nhận diện và lưu bóng thoại vào cơ sở dữ liệu thành công!",
         "chapter_id": chapter.id,
         "total_bubbles": total_bubbles,
-        "pages": preview_pages,
+        "pages": serialize_chapter_pages(chapter, DEFAULT_VOICE),
     }, status=status.HTTP_200_OK)
 
 
@@ -482,33 +481,11 @@ def ocr_chapter_bubbles_api(request, chapter_id):
     try:
         total_ocr = process_chapter_ocr(chapter)
     except Exception as e:
+        traceback.print_exc()
         return Response({"error": f"Lỗi OCR: {str(e)}"}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
-
-    preview_pages = []
-    for page in chapter.pages.all().order_by('page_no'):
-        bubbles_data = []
-        for b in page.bubbles.all().order_by('reading_order'):
-            ocr = getattr(b, 'ocr_result', None)
-            bubbles_data.append({
-                "id": b.id,
-                "reading_order": b.reading_order,
-                "x": b.x, "y": b.y, "w": b.w, "h": b.h,
-                "confidence": b.confidence,
-                "text": ocr.text_raw if ocr else "",
-                "text_tts": ocr.text_corrected if ocr else "",
-                "needs_review": ocr.needs_review if ocr else False,
-            })
-        preview_pages.append({
-            "id": page.id,
-            "page_no": page.page_no,
-            "image_url": f"http://127.0.0.1:8000/media/{page.image_path}",
-            "width": page.width,
-            "height": page.height,
-            "bubbles": bubbles_data,
-        })
 
     return Response({
         "message": f"Đã nhận diện chữ tiếng Việt cho {total_ocr} bóng thoại!",
         "total_ocr": total_ocr,
-        "pages": preview_pages,
+        "pages": serialize_chapter_pages(chapter, DEFAULT_VOICE),
     }, status=status.HTTP_200_OK)
