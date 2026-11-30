@@ -14,6 +14,7 @@ from library.views import (
     get_reading_history,
     update_comic,
     delete_comic,
+    delete_chapter,
     detect_chapter_bubbles_api,
     ocr_chapter_bubbles_api,
 )
@@ -28,7 +29,11 @@ urlpatterns = [
     path('api/comics/<int:comic_id>/update/', update_comic),
     path('api/comics/<int:comic_id>/delete/', delete_comic),
     path('api/chapters/<int:chapter_id>/', chapter_detail),
+    path('api/chapters/<int:chapter_id>/delete/', delete_chapter),
     path('api/chapters/<int:chapter_id>/detect-bubbles/', detect_chapter_bubbles_api),
     path('api/chapters/<int:chapter_id>/ocr-bubbles/', ocr_chapter_bubbles_api),
+    path('api/chapters/<int:chapter_id>/tts-bubbles/', analysis_views.tts_chapter_api),
+    path('api/pages/<int:page_id>/audio/', analysis_views.page_audio_api),
+    path('api/bubbles/<int:bubble_id>/', analysis_views.bubble_detail),
     path('api/history/', get_reading_history),
 ] + static(settings.MEDIA_URL, document_root=settings.MEDIA_ROOT)

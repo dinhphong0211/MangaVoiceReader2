@@ -176,7 +176,8 @@ def process_chapter_ocr(chapter) -> int:
                     defaults={
                         "ocr_model": ocr_model,
                         "text_raw": raw_txt,
-                        "text_corrected": tts_ready,
+                        "text_corrected": None,
+                        "text_tts": tts_ready,
                         "confidence": 0.5 if needs_review else 0.95,
                     },
                 )
